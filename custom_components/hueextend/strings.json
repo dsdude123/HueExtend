@@ -1,0 +1,51 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Pick Hue bridge",
+        "data": {
+          "id": "Host"
+        }
+      },
+      "manual": {
+        "title": "Manually configure a Hue bridge",
+        "data": {
+          "host": "Host"
+        },
+        "data_description": {
+          "host": "The hostname or IP address of your Hue bridge."
+        }
+      },
+      "link": {
+        "title": "Link Hub",
+        "description": "Press the button on the bridge at {host} to register HueExtend with Home Assistant, then select Submit."
+      }
+    },
+    "error": {
+      "register_failed": "Failed to register, please try again",
+      "linking": "Unexpected error",
+      "cannot_connect": "Failed to connect"
+    },
+    "abort": {
+      "already_configured": "Device is already configured",
+      "already_in_progress": "Configuration flow is already in progress",
+      "cannot_connect": "Failed to connect",
+      "not_hue_bridge": "Not a Hue bridge",
+      "v2_required": "This bridge doesn't support the Hue v2 API, which Festavia gradients need. Update the bridge firmware and try again.",
+      "reauth_successful": "Re-authentication was successful"
+    }
+  },
+  "entity": {
+    "light": {
+      "color_point": {
+        "name": "Color {index}"
+      }
+    },
+    "select": {
+      "gradient_mode": {
+        "name": "Color style"
+      }
+    }
+  }
+}

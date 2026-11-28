@@ -1,0 +1,13 @@
+{
+  "domain": "hueextend",
+  "name": "HueExtend",
+  "codeowners": ["@dsdude123"],
+  "config_flow": true,
+  "documentation": "https://github.com/dsdude123/HueExtend",
+  "integration_type": "hub",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/dsdude123/HueExtend/issues",
+  "requirements": ["aiohue>=4.7.0"],
+  "version": "0.1.0",
+  "zeroconf": ["_hue._tcp.local."]
+}
