@@ -5,6 +5,11 @@ Assistant sees five light entities, one per gradient point. This object holds
 the one copy of the state that all five entities read from, and turns any
 change into one combined PUT containing all five colors plus the shared
 on/off, brightness, gradient style and effect.
+
+Hue effects take one color, not a palette. While an effect runs, the PUT
+carries the effect with that color as a parameter and leaves the gradient
+out. The five colors are kept locally and sent again when the effect is
+turned off, so the string goes back to the palette the user set.
 """
 
 from __future__ import annotations
@@ -61,6 +66,8 @@ class FestaviaLight:
         self.gradient_modes: list[str] = []
         self.effect = NO_EFFECT
         self.effects: list[str] = []
+        # The color the active effect runs in. None means use the first point.
+        self.effect_color: tuple[float, float] | None = None
         self._effects_v2 = False
         self.reachable = True
 
@@ -112,9 +119,29 @@ class FestaviaLight:
             if "min_dim_level" in dimming:
                 self.min_brightness = max(float(dimming["min_dim_level"]), 0.0) or 1.0
 
+        if (effects_v2 := data.get("effects_v2")) is not None:
+            self._effects_v2 = True
+            action_values = (effects_v2.get("action") or {}).get("effect_values")
+            if action_values:
+                self.effects = [e for e in action_values if e != NO_EFFECT]
+            status = effects_v2.get("status") or {}
+            if status.get("effect"):
+                self.effect = status["effect"]
+            if xy := _parse_xy(status.get("parameters") or {}):
+                self.effect_color = xy
+        elif (effects := data.get("effects")) is not None:
+            values = effects.get("effect_values") or effects.get("status_values")
+            if values:
+                self.effects = [e for e in values if e != NO_EFFECT]
+            if effects.get("status"):
+                self.effect = effects["status"]
+
         if (gradient := data.get("gradient")) is not None:
+            # While an effect runs the bridge reports the effect's colors,
+            # not the palette. Keep the user's palette so it can be restored
+            # when the effect stops.
             raw_points = [p for p in map(_parse_xy, gradient.get("points") or []) if p]
-            if raw_points:
+            if raw_points and not self.effect_active:
                 # The app can store fewer than five colors. Repeat them so
                 # each entity still has a color, the same way the string
                 # repeats the palette along its length.
@@ -123,21 +150,6 @@ class FestaviaLight:
                 self.gradient_mode = gradient["mode"]
             if gradient.get("mode_values"):
                 self.gradient_modes = list(gradient["mode_values"])
-
-        if (effects_v2 := data.get("effects_v2")) is not None:
-            self._effects_v2 = True
-            action_values = (effects_v2.get("action") or {}).get("effect_values")
-            if action_values:
-                self.effects = [e for e in action_values if e != NO_EFFECT]
-            status = (effects_v2.get("status") or {}).get("effect")
-            if status:
-                self.effect = status
-        elif (effects := data.get("effects")) is not None:
-            values = effects.get("effect_values") or effects.get("status_values")
-            if values:
-                self.effects = [e for e in values if e != NO_EFFECT]
-            if effects.get("status"):
-                self.effect = effects["status"]
 
         if not initial:
             self._notify()
@@ -149,6 +161,11 @@ class FestaviaLight:
             self.reachable = reachable
             self._notify()
 
+    @property
+    def effect_active(self) -> bool:
+        """Return True when an effect is selected."""
+        return bool(self.effects) and self.effect not in (NO_EFFECT, None)
+
     # ---- outgoing changes ------------------------------------------------
 
     def build_payload(self) -> dict[str, Any]:
@@ -158,6 +175,18 @@ class FestaviaLight:
             payload["dimming"] = {
                 "brightness": round(max(self.brightness, self.min_brightness), 2)
             }
+        if self.effect_active and self._effects_v2:
+            # The effect replaces the gradient on the string, so send the
+            # effect in the user's color and leave the palette out.
+            x, y = self.effect_color or self.points[0]
+            payload["effects_v2"] = {
+                "action": {
+                    "effect": self.effect,
+                    "parameters": {"color": {"xy": {"x": round(x, 4), "y": round(y, 4)}}},
+                }
+            }
+            return self._with_transition(payload)
+
         gradient: dict[str, Any] = {
             "points": [{"color": {"xy": {"x": round(x, 4), "y": round(y, 4)}}} for x, y in self.points]
         }
@@ -168,7 +197,11 @@ class FestaviaLight:
             if self._effects_v2:
                 payload["effects_v2"] = {"action": {"effect": self.effect}}
             else:
+                # Legacy effects have no color parameter.
                 payload["effects"] = {"effect": self.effect}
+        return self._with_transition(payload)
+
+    def _with_transition(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self._transition_ms is not None:
             payload["dynamics"] = {"duration": self._transition_ms}
         return payload
