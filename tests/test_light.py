@@ -90,11 +90,100 @@ async def test_brightness_and_effect_are_shared(
     )
     payload = fake_bridge.put_light.call_args.args[1]
     assert payload["dimming"] == {"brightness": 100.0}
-    assert payload["effects_v2"] == {"action": {"effect": "sparkle"}}
+    # The effect runs in the color of the entity it was started from.
+    assert payload["effects_v2"] == {
+        "action": {
+            "effect": "sparkle",
+            "parameters": {"color": {"xy": {"x": 0.3, "y": 0.3}}},
+        }
+    }
+    assert "gradient" not in payload
     for entity_id in ENTITIES:
         state = hass.states.get(entity_id)
         assert state.attributes[ATTR_BRIGHTNESS] == 255
         assert state.attributes[ATTR_EFFECT] == "Sparkle"
+
+
+async def test_effect_uses_set_color_and_restores_palette(
+    hass: HomeAssistant, fake_bridge: FakeBridge
+) -> None:
+    """Effects run in the user's color, and the palette comes back after."""
+    await _setup(hass)
+    # Start an effect from the third entity with a new color.
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {ATTR_ENTITY_ID: ENTITIES[2], ATTR_EFFECT: "Candle", ATTR_XY_COLOR: (0.5, 0.4)},
+        blocking=True,
+    )
+    payload = fake_bridge.put_light.call_args.args[1]
+    assert payload["effects_v2"]["action"] == {
+        "effect": "candle",
+        "parameters": {"color": {"xy": {"x": 0.5, "y": 0.4}}},
+    }
+    assert "gradient" not in payload
+
+    # While the effect runs the bridge reports the effect's own colors.
+    # They must not replace the user's palette.
+    fake_bridge.events.put_nowait(
+        [
+            {
+                "type": "update",
+                "data": [
+                    {
+                        "id": LIGHT_ID,
+                        "type": "light",
+                        "gradient": {"points": [{"color": {"xy": {"x": 0.6, "y": 0.38}}}]},
+                        "effects_v2": {"status": {"effect": "candle"}},
+                    }
+                ],
+            }
+        ]
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITIES[0]).attributes[ATTR_XY_COLOR] == (0.675, 0.322)
+
+    # Changing a color while the effect runs recolors the effect.
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {ATTR_ENTITY_ID: ENTITIES[0], ATTR_XY_COLOR: (0.7, 0.3)},
+        blocking=True,
+    )
+    payload = fake_bridge.put_light.call_args.args[1]
+    assert payload["effects_v2"]["action"]["parameters"] == {
+        "color": {"xy": {"x": 0.7, "y": 0.3}}
+    }
+
+    # Brightness changes keep the effect color.
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {ATTR_ENTITY_ID: ENTITIES[4], ATTR_BRIGHTNESS: 255},
+        blocking=True,
+    )
+    payload = fake_bridge.put_light.call_args.args[1]
+    assert payload["effects_v2"]["action"]["parameters"] == {
+        "color": {"xy": {"x": 0.7, "y": 0.3}}
+    }
+
+    # Turning the effect off sends the full palette again.
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {ATTR_ENTITY_ID: ENTITIES[1], ATTR_EFFECT: "off"},
+        blocking=True,
+    )
+    payload = fake_bridge.put_light.call_args.args[1]
+    assert payload["effects_v2"] == {"action": {"effect": "no_effect"}}
+    points = [p["color"]["xy"] for p in payload["gradient"]["points"]]
+    assert points == [
+        {"x": 0.7, "y": 0.3},
+        {"x": 0.409, "y": 0.518},
+        {"x": 0.5, "y": 0.4},
+        {"x": 0.45, "y": 0.41},
+        {"x": 0.3, "y": 0.3},
+    ]
 
 
 async def test_scene_like_change_is_one_request(
@@ -164,7 +253,6 @@ async def test_bridge_events_update_entities(
                                 {"color": {"xy": {"x": 0.2, "y": 0.2}}},
                             ]
                         },
-                        "effects_v2": {"status": {"effect": "candle"}},
                     }
                 ],
             }
@@ -175,6 +263,22 @@ async def test_bridge_events_update_entities(
     xs = [hass.states.get(e).attributes[ATTR_XY_COLOR][0] for e in ENTITIES]
     assert xs == [0.1, 0.2, 0.1, 0.2, 0.1]
     assert all(hass.states.get(e).attributes[ATTR_BRIGHTNESS] == 255 for e in ENTITIES)
+
+    fake_bridge.events.put_nowait(
+        [
+            {
+                "type": "update",
+                "data": [
+                    {
+                        "id": LIGHT_ID,
+                        "type": "light",
+                        "effects_v2": {"status": {"effect": "candle"}},
+                    }
+                ],
+            }
+        ]
+    )
+    await hass.async_block_till_done()
     assert hass.states.get(ENTITIES[0]).attributes[ATTR_EFFECT] == "Candle"
 
     fake_bridge.events.put_nowait(

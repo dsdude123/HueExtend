@@ -18,6 +18,7 @@ In the Hue app the Festavia has five colors that repeat along the string. HueExt
 - **On/off, brightness and effect** belong to the whole string. Changing them on any of the five entities changes all five.
 - **Every change sends one combined update** to the bridge with all five colors plus the shared on/off, brightness, color style and effect. Changes made within 150 ms of each other (for example a scene that sets all five colors) are merged into a single request.
 - **Effects** are read from the light, so the list matches what your bridge offers (Sparkle, Candle, Prism and so on). Pick `off` to stop the effect.
+- **Effects run in your color.** Hue effects take one color, not a palette, so the effect uses the color of the entity you start it from (or the color you pass in the same call). Changing any entity's color while an effect runs recolors the effect. Your five colors are kept and come back when you set the effect to `off`.
 - **Color style** (`select.<name>_color_style`) picks how the colors are laid out: Blended, Blended (mirrored), Scattered or Segmented, depending on what the light reports.
 - Changes made in the Hue app show up right away through the bridge's event stream.
 
