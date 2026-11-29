@@ -20,6 +20,19 @@ COMMIT_DEBOUNCE = 0.15
 
 NO_EFFECT = "no_effect"
 
+# Effects that HueExtend adds, because Hue's own effects only take one color.
+# "dynamic_palette" plays the five colors as a Hue dynamic scene: HueExtend
+# keeps one scene per Festavia on the bridge, writes the colors into its
+# palette and recalls it with the dynamic_palette action.
+DYNAMIC_PALETTE = "dynamic_palette"
+CUSTOM_EFFECTS = (DYNAMIC_PALETTE,)
+# Name prefix of HueExtend's palette scenes. The bridge limits scene names
+# to 32 characters, so the Festavia's name is cut to fit after it.
+SCENE_PREFIX = "HueExtend "
+SCENE_NAME_MAX = 32
+# Speed of the dynamic scene, 0 to 1 (the Hue app's default is about 0.5).
+DYNAMIC_SPEED = 0.5
+
 # Gradient mode values reported by the bridge, with friendlier labels.
 GRADIENT_MODES = {
     "interpolated_palette": "Blended",

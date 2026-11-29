@@ -85,6 +85,19 @@ class HueBridgeClient:
         _LOGGER.debug("PUT light %s: %s", light_id, payload)
         await self.request("PUT", f"/clip/v2/resource/light/{light_id}", payload)
 
+    async def create_scene(self, payload: dict[str, Any]) -> str:
+        """Create a scene and return its id."""
+        _LOGGER.debug("POST scene: %s", payload)
+        data = await self.request("POST", "/clip/v2/resource/scene", payload)
+        if not data or "rid" not in data[0]:
+            raise HueApiError("Bridge did not return the new scene id")
+        return data[0]["rid"]
+
+    async def put_scene(self, scene_id: str, payload: dict[str, Any]) -> None:
+        """Update or recall a scene."""
+        _LOGGER.debug("PUT scene %s: %s", scene_id, payload)
+        await self.request("PUT", f"/clip/v2/resource/scene/{scene_id}", payload)
+
     async def event_stream(self) -> AsyncIterator[list[dict[str, Any]]]:
         """Yield event batches from the bridge's server-sent event stream.
 

@@ -120,7 +120,7 @@ class FestaviaPointLight(FestaviaEntity, LightEntity):
             festavia.effect = self._effect_from_label(kwargs[ATTR_EFFECT])
         # Hue effects run in a single color. Use the color of the entity the
         # effect was started from, or the one just changed while it runs.
-        if festavia.effect_active and (
+        if festavia.hue_effect_active and (
             ATTR_EFFECT in kwargs or ATTR_XY_COLOR in kwargs
         ):
             festavia.effect_color = festavia.points[self._index]
