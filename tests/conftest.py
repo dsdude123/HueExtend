@@ -13,6 +13,7 @@ import pytest
 LIGHT_ID = "light-1"
 DEVICE_ID = "device-1"
 ZIGBEE_ID = "zigbee-1"
+ROOM_ID = "room-1"
 
 LIGHT = {
     "id": LIGHT_ID,
@@ -87,8 +88,19 @@ class FakeBridge:
             "zigbee_connectivity": [
                 {"id": ZIGBEE_ID, "owner": {"rid": DEVICE_ID}, "status": "connected"}
             ],
+            "room": [
+                {
+                    "id": ROOM_ID,
+                    "type": "room",
+                    "children": [{"rid": DEVICE_ID, "rtype": "device"}],
+                }
+            ],
+            "zone": [],
+            "scene": [],
         }
         self.put_light = AsyncMock()
+        self.create_scene = AsyncMock(return_value="scene-1")
+        self.put_scene = AsyncMock()
         self.events: asyncio.Queue[list[dict[str, Any]]] = asyncio.Queue()
 
     async def get_resources(self, resource_type: str) -> list[dict[str, Any]]:

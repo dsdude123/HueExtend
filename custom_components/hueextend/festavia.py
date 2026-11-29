@@ -10,6 +10,12 @@ Hue effects take one color, not a palette. While an effect runs, the PUT
 carries the effect with that color as a parameter and leaves the gradient
 out. The five colors are kept locally and sent again when the effect is
 turned off, so the string goes back to the palette the user set.
+
+Dynamic palette is an effect HueExtend adds so that all five colors take
+part. Hue can animate several colors only as a dynamic scene, so HueExtend
+keeps one scene for the Festavia in its room (or zone), writes the five
+colors into the scene's palette and recalls it with the dynamic_palette
+action. Any other change to the light ends the dynamic scene.
 """
 
 from __future__ import annotations
@@ -21,12 +27,25 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
 
-from .api import HueBridgeClient
-from .const import COMMIT_DEBOUNCE, FESTAVIA_POINTS, NO_EFFECT
+from .api import HueApiError, HueBridgeClient
+from .const import (
+    COMMIT_DEBOUNCE,
+    CUSTOM_EFFECTS,
+    DYNAMIC_PALETTE,
+    DYNAMIC_SPEED,
+    FESTAVIA_POINTS,
+    NO_EFFECT,
+    SCENE_NAME_MAX,
+    SCENE_PREFIX,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_XY = (0.3227, 0.329)  # roughly white
+
+
+def _xy(point: tuple[float, float]) -> dict[str, Any]:
+    return {"color": {"xy": {"x": round(point[0], 4), "y": round(point[1], 4)}}}
 
 
 def _parse_xy(point: dict[str, Any]) -> tuple[float, float] | None:
@@ -45,8 +64,14 @@ class FestaviaLight:
         client: HueBridgeClient,
         light: dict[str, Any],
         device: dict[str, Any],
+        group: dict[str, str] | None = None,
+        scene_id: str | None = None,
     ) -> None:
-        """Initialize from the light and device resources."""
+        """Initialize from the light and device resources.
+
+        group is the room or zone the Festavia is in, which a scene must
+        belong to. scene_id is HueExtend's palette scene, if one exists.
+        """
         self.hass = hass
         self.client = client
         self.light_id: str = light["id"]
@@ -66,6 +91,7 @@ class FestaviaLight:
         self.gradient_modes: list[str] = []
         self.effect = NO_EFFECT
         self.effects: list[str] = []
+        self._custom_effects = list(CUSTOM_EFFECTS) if group else []
         # The color the active effect runs in. None means use the first point.
         self.effect_color: tuple[float, float] | None = None
         self._effects_v2 = False
@@ -75,6 +101,9 @@ class FestaviaLight:
         self._commit_future: asyncio.Future[None] | None = None
         self._commit_handle: asyncio.TimerHandle | None = None
         self._transition_ms: int | None = None
+        # The room or zone, and HueExtend's scene in it, for Dynamic palette.
+        self.group = group
+        self.scene_id = scene_id
 
         self.apply_light_update(light, initial=True)
 
@@ -123,18 +152,18 @@ class FestaviaLight:
             self._effects_v2 = True
             action_values = (effects_v2.get("action") or {}).get("effect_values")
             if action_values:
-                self.effects = [e for e in action_values if e != NO_EFFECT]
+                self.effects = self._with_custom(action_values)
             status = effects_v2.get("status") or {}
             if status.get("effect"):
-                self.effect = status["effect"]
+                self._apply_reported_effect(status["effect"])
             if xy := _parse_xy(status.get("parameters") or {}):
                 self.effect_color = xy
         elif (effects := data.get("effects")) is not None:
             values = effects.get("effect_values") or effects.get("status_values")
             if values:
-                self.effects = [e for e in values if e != NO_EFFECT]
+                self.effects = self._with_custom(values)
             if effects.get("status"):
-                self.effect = effects["status"]
+                self._apply_reported_effect(effects["status"])
 
         if (gradient := data.get("gradient")) is not None:
             # While an effect runs the bridge reports the effect's colors,
@@ -154,6 +183,19 @@ class FestaviaLight:
         if not initial:
             self._notify()
 
+    def _with_custom(self, values: list[str]) -> list[str]:
+        """Return the bridge's effects plus the ones HueExtend adds."""
+        effects = [e for e in values if e != NO_EFFECT]
+        return effects + [e for e in self._custom_effects if e not in effects]
+
+    @callback
+    def _apply_reported_effect(self, effect: str) -> None:
+        # The bridge knows nothing about our own effects and reports
+        # no_effect while one runs. Only a real Hue effect replaces it.
+        if self.effect in CUSTOM_EFFECTS and effect == NO_EFFECT:
+            return
+        self.effect = effect
+
     @callback
     def set_reachable(self, reachable: bool) -> None:
         """Update reachability from the zigbee_connectivity resource."""
@@ -166,6 +208,11 @@ class FestaviaLight:
         """Return True when an effect is selected."""
         return bool(self.effects) and self.effect not in (NO_EFFECT, None)
 
+    @property
+    def hue_effect_active(self) -> bool:
+        """Return True when one of the bridge's own effects is selected."""
+        return self.effect_active and self.effect not in CUSTOM_EFFECTS
+
     # ---- outgoing changes ------------------------------------------------
 
     def build_payload(self) -> dict[str, Any]:
@@ -175,7 +222,7 @@ class FestaviaLight:
             payload["dimming"] = {
                 "brightness": round(max(self.brightness, self.min_brightness), 2)
             }
-        if self.effect_active and self._effects_v2:
+        if self.hue_effect_active and self._effects_v2:
             # The effect replaces the gradient on the string, so send the
             # effect in the user's color and leave the palette out.
             x, y = self.effect_color or self.points[0]
@@ -187,19 +234,69 @@ class FestaviaLight:
             }
             return self._with_transition(payload)
 
-        gradient: dict[str, Any] = {
-            "points": [{"color": {"xy": {"x": round(x, 4), "y": round(y, 4)}}} for x, y in self.points]
-        }
-        if self.gradient_mode:
-            gradient["mode"] = self.gradient_mode
-        payload["gradient"] = gradient
+        payload["gradient"] = self._gradient()
         if self.effects:
+            # The bridge's own effect is off while one of ours runs.
+            effect = NO_EFFECT if self.effect in CUSTOM_EFFECTS else self.effect
             if self._effects_v2:
-                payload["effects_v2"] = {"action": {"effect": self.effect}}
+                payload["effects_v2"] = {"action": {"effect": effect}}
             else:
                 # Legacy effects have no color parameter.
-                payload["effects"] = {"effect": self.effect}
+                payload["effects"] = {"effect": effect}
         return self._with_transition(payload)
+
+    def _gradient(self) -> dict[str, Any]:
+        gradient: dict[str, Any] = {"points": [_xy(p) for p in self.points]}
+        if self.gradient_mode:
+            gradient["mode"] = self.gradient_mode
+        return gradient
+
+    def build_scene_payload(self) -> dict[str, Any]:
+        """Build the palette scene from the current local state."""
+        brightness = round(max(self.brightness, self.min_brightness), 2)
+        assert self.group is not None
+        return {
+            "type": "scene",
+            "metadata": {"name": (SCENE_PREFIX + self.name)[:SCENE_NAME_MAX]},
+            "group": self.group,
+            "actions": [
+                {
+                    "target": {"rid": self.light_id, "rtype": "light"},
+                    "action": {
+                        "on": {"on": True},
+                        "dimming": {"brightness": brightness},
+                        "gradient": self._gradient(),
+                    },
+                }
+            ],
+            "palette": {
+                "color": [
+                    {**_xy(p), "dimming": {"brightness": brightness}}
+                    for p in self.points
+                ],
+                "dimming": [],
+                "color_temperature": [],
+                "effects": [],
+            },
+            "speed": DYNAMIC_SPEED,
+        }
+
+    async def _async_play_palette(self) -> None:
+        """Write the colors into the palette scene and play it."""
+        scene = self.build_scene_payload()
+        if self.scene_id is not None:
+            update = {k: scene[k] for k in ("actions", "palette", "speed")}
+            try:
+                await self.client.put_scene(self.scene_id, update)
+            except HueApiError as err:
+                # Most likely the scene was deleted in the Hue app.
+                _LOGGER.debug("Updating palette scene failed, recreating: %s", err)
+                self.scene_id = None
+        if self.scene_id is None:
+            self.scene_id = await self.client.create_scene(scene)
+        await self.client.put_scene(
+            self.scene_id, {"recall": {"action": "dynamic_palette"}}
+        )
 
     def _with_transition(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self._transition_ms is not None:
@@ -228,10 +325,14 @@ class FestaviaLight:
 
     async def _async_send(self) -> None:
         future = self._commit_future
+        play_palette = self.is_on and self.effect == DYNAMIC_PALETTE
         payload = self.build_payload()
         self._transition_ms = None
         try:
-            await self.client.put_light(self.light_id, payload)
+            if play_palette:
+                await self._async_play_palette()
+            else:
+                await self.client.put_light(self.light_id, payload)
         except Exception as err:  # noqa: BLE001 - surfaced to every waiting caller
             if future and not future.done():
                 future.set_exception(err)

@@ -18,7 +18,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import HueApiError, HueAuthError, HueBridgeClient, HueConnectionError
-from .const import CONF_APP_KEY, FESTAVIA_POINTS, FESTAVIA_PRODUCT_NAME
+from .const import CONF_APP_KEY, FESTAVIA_POINTS, FESTAVIA_PRODUCT_NAME, SCENE_PREFIX
 from .festavia import FestaviaLight
 
 _LOGGER = logging.getLogger(__name__)
@@ -60,6 +60,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueExtendConfigEntry) ->
         devices = await client.get_resources("device")
         lights = await client.get_resources("light")
         connectivity = await client.get_resources("zigbee_connectivity")
+        rooms = await client.get_resources("room")
+        zones = await client.get_resources("zone")
+        scenes = await client.get_resources("scene")
     except HueAuthError as err:
         raise ConfigEntryAuthFailed(str(err)) from err
     except (HueConnectionError, HueApiError) as err:
@@ -72,7 +75,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueExtendConfigEntry) ->
         device = devices_by_id.get((light.get("owner") or {}).get("rid"))
         if device is None or not is_festavia(device, light):
             continue
-        festavia = FestaviaLight(hass, client, light, device)
+        group = _find_group(device["id"], light["id"], rooms, zones)
+        festavia = FestaviaLight(
+            hass, client, light, device, group, _find_scene(light["id"], scenes)
+        )
         data.lights[festavia.light_id] = festavia
         _LOGGER.debug(
             "Found Festavia %s (model_id=%s, light=%s)",
@@ -100,6 +106,34 @@ async def async_setup_entry(hass: HomeAssistant, entry: HueExtendConfigEntry) ->
         hass, _async_listen(hass, entry, data), f"{entry.title} event stream"
     )
     return True
+
+
+def _find_group(
+    device_id: str,
+    light_id: str,
+    rooms: list[dict[str, Any]],
+    zones: list[dict[str, Any]],
+) -> dict[str, str] | None:
+    """Return the room (or else zone) holding the Festavia.
+
+    A scene has to belong to one, so without it Dynamic palette is not
+    offered. Rooms list devices as children, zones list lights.
+    """
+    for rtype, groups, child_id in (("room", rooms, device_id), ("zone", zones, light_id)):
+        for group in groups:
+            if any(c.get("rid") == child_id for c in group.get("children") or []):
+                return {"rid": group["id"], "rtype": rtype}
+    return None
+
+
+def _find_scene(light_id: str, scenes: list[dict[str, Any]]) -> str | None:
+    """Return the id of HueExtend's palette scene for this light, if any."""
+    for scene in scenes:
+        name = (scene.get("metadata") or {}).get("name") or ""
+        targets = [(a.get("target") or {}).get("rid") for a in scene.get("actions") or []]
+        if name.startswith(SCENE_PREFIX) and targets == [light_id]:
+            return scene["id"]
+    return None
 
 
 async def _async_listen(
